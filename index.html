@@ -2504,23 +2504,30 @@ const DUR={song:[30],theme:[30],film:[15,15,15],who:[14,14,14],est:[25],pic:[9,9
 
 /* Apple-Musiksuche: 30-Sekunden-Vorschauen */
 function jsonp(u){return new Promise((ok,no)=>{const n="cb"+Math.random().toString(36).slice(2),s=document.createElement("script"),end=()=>{clearTimeout(t);s.remove();window[n]=()=>{}},t=setTimeout(()=>{end();no(Error("Zeit"))},8000);window[n]=d=>{end();ok(d)};s.onerror=()=>{end();no(Error("Netz"))};s.src=u+"&callback="+n;document.head.append(s)})}
-const search=async(term,more="")=>(await jsonp("https://itunes.apple.com/search?media=music&entity=song&country=DE&term="+encodeURIComponent(term)+more)).results.filter(r=>r.previewUrl);
-async function clip(q){const r=await search([q.t,q.ar,q.c].filter(Boolean).join(" "),"&limit=25"),t=norm(q.t),a=norm(q.ar);
- return r.find(x=>norm(x.trackName).includes(t)&&norm(x.artistName).includes(a)&&(!q.c||norm(x.collectionName).includes(norm(q.c))))}
+const search=async(term,more="",land="DE")=>(await jsonp("https://itunes.apple.com/search?media=music&entity=song&country="+land+"&term="+encodeURIComponent(term)+more)).results.filter(r=>r.previewUrl);
+const BAD=/karaoke|tribute|made famous|originally performed|in the style of|cover version|lullaby|8 bit/;
+/* mehrere Suchwege, vom genauen Treffer bis zum Album zum Film; liefert bis zu 4 Clips */
+async function clip(q){const t=norm(q.t),a=norm(q.ar),surname=a.split(" ").pop(),film=norm(q.a||""),c=norm(q.c||"");
+ const N=x=>({t:norm(x.trackName),a:norm(x.artistName),c:norm(x.collectionName||""),raw:(x.trackName+" "+x.artistName+" "+(x.collectionName||"")).toLowerCase()});
+ const strict=n=>n.t.includes(t)&&n.a.includes(a)&&(!c||n.c.includes(c)),loose=n=>n.t.includes(t)&&n.a.includes(surname)&&(!c||n.c.includes(c)),album=n=>film.length>3&&n.c.includes(film);
+ const ways=[[[q.t,q.ar,q.c],"DE",strict],[[q.t,q.ar],"DE",loose],[[q.t,q.ar],"US",loose]];if(q.k==="film")ways.push([[q.x?.find(x=>/^the |^back|^lion/.test(x))||q.a,"soundtrack"],"DE",album],[[q.a,"soundtrack"],"US",album]);
+ let err=0;for(const[w,land,ok]of ways){let l;try{l=await search(w.filter(Boolean).join(" "),"&limit=50",land)}catch{if(++err>1)break;continue}
+  const h=l.filter(x=>{const n=N(x);return !BAD.test(n.raw)&&ok(n)});if(h.length)return h.slice(0,4)}
+ return[]}
 
 /* ================= FERNSEHER ================= */
 function tv(){
- const sv=ls.get("room2",{}),G={code:sv.code||Array.from({length:6},()=>"ABCDEFGHJKLMNPRSTUVWXYZ"[Math.random()*23|0]).join(""),P:sv.P||{},pics:[],phase:"lobby",set:ls.get("set",{cats:["song","theme","film","who","est"],n:12,mode:"type",artist:""}),net:"Verbinde …",paused:false};
+ const sv=ls.get("room3",{}),G={code:sv.code||Array.from({length:6},()=>"ABCDEFGHJKLMNPRSTUVWXYZ"[Math.random()*23|0]).join(""),P:sv.P||{},pics:[],phase:"lobby",set:ls.get("set",{cats:["song","theme","film","who","est"],n:12,mode:"type",artist:""}),net:"Verbinde …",paused:false};
  for(const p of Object.values(G.P))p.seen=-1e9;
  const au=new Audio();au.preload="auto";
- const store=()=>ls.set("room2",{code:G.code,P:Object.fromEntries(Object.entries(G.P).map(([i,p])=>[i,{name:p.name,score:p.score}]))});
+ const store=()=>ls.set("room3",{code:G.code,P:Object.fromEntries(Object.entries(G.P).map(([i,p])=>[i,{name:p.name,score:p.score}]))});
  const on=p=>performance.now()-p.seen<14000;
  const live=()=>Object.entries(G.P).filter(([,p])=>on(p));
  const elig=()=>live().filter(([i])=>i!==G.q?.owner);
  const rank=()=>Object.entries(G.P).sort((a,b)=>b[1].score-a[1].score);
  const link=location.href.split("#")[0]+"#"+G.code;
  let sq=0;const stamp=()=>sq=Math.max(sq+1,Date.now());
- function view(id){const p=G.P[id],q=G.q,v={t:"v",n:stamp(),phase:G.phase,name:p.name,score:p.score,place:rank().findIndex(x=>x[0]===id)+1,pics:G.pics.filter(x=>x.owner===id).length};
+ function view(id){const p=G.P[id],q=G.q,v={t:"v",b:boot,n:stamp(),phase:G.phase,name:p.name,score:p.score,place:rank().findIndex(x=>x[0]===id)+1,pics:G.pics.filter(x=>x.owner===id).length};
   if(q&&G.phase==="q"){v.key=G.i+":"+G.step;v.qkey=G.i;v.ask=q.ask;v.kind=q.k;v.unit=q.u;v.opts=q.opts;v.own=q.owner===id;v.done=!!G.right[id]||G.tried[id]===G.step&&(q.k==="est"||q.opts||q.steps>1);v.ok=!!G.right[id]&&q.k!=="est";v.last=G.step===q.steps-1}
   if(q&&G.phase==="reveal"){v.sol=q.sol;v.got=G.gain[id]||0;v.pos=G.pos[id]||0}
   return v}
@@ -2528,12 +2535,16 @@ function tv(){
  const all=()=>Object.keys(G.P).forEach(send);
 
  G.rx=0;
- const recv=d=>{G.rx++;if(!d||typeof d!=="object"||typeof d.id!=="string")return;const id=d.id.slice(0,40);
+ const boot=Date.now(),inst=rnd();
+ const recv=d=>{if(!d||typeof d!=="object"||typeof d.id!=="string"||G.dead)return;if(d.t==="tv"){if(d.id!==inst&&(d.boot>boot||d.boot===boot&&d.id>inst))stop();return}G.rx++;const id=d.id.slice(0,40);
   if(d.t==="join"){const o=G.P[id],was=o&&on(o);if(!o&&Object.keys(G.P).length>=40)return;G.P[id]={name:String(d.name||"Spieler").slice(0,20),score:o?.score||0,seen:performance.now()};if(!was){store();board()}send(id);return}
   if(!G.P[id])return;G.P[id].seen=performance.now();
   if(d.t==="a")answer(id,d);
   else if(d.t==="pic"&&typeof d.img==="string"&&d.img.startsWith("data:image/jpeg;base64,")&&d.img.length<1e6&&d.a&&G.pics.length<80){G.pics.push({k:"pic",owner:id,a:String(d.a).slice(0,60),x:[],img:d.img});send(id);const e=$("#pc");if(e)e.textContent=G.pics.filter(p=>!p.used).length}};
- const net=bus(G.code,"tv",recv,n=>{G.net=n?"Online":"Keine Verbindung zum Server, neuer Versuch …";tell()});
+ const stop=()=>{G.dead=1;G.phase="dead";au.pause();net.end();app.innerHTML='<div class="phone col" style="padding-top:10vh"><h1>Hier ist Pause</h1><p class="m">Die TV-Ansicht läuft in einem anderen Tab oder Fenster. Dieses kannst du schließen.</p></div>'};
+ const claim=()=>{if(!G.dead)net.send("tv",{t:"tv",id:inst,boot})};
+ const net=bus(G.code,"tv",recv,n=>{G.net=n?"Online":"Keine Verbindung zum Server, neuer Versuch …";claim();tell()});
+ setInterval(claim,4000);
  const tell=()=>{const e=$("#nt"),g=$("#dg");if(e)e.textContent=G.net;if(g)g.textContent=net.diag()+" · Signale von Handys: "+G.rx};
  setInterval(()=>{const k=Object.values(G.P).map(on).join();if(k!==G.onk){G.onk=k;board()}if(!net.up()&&G.net==="Online")G.net="Keine Verbindung zum Server, neuer Versuch …";tell()},2000);
 
@@ -2553,20 +2564,21 @@ function tv(){
   const out=[],ks=shuf(Object.keys(bag)).filter(k=>bag[k].length);while(out.length<s.n*2&&ks.some(k=>bag[k].length))for(const k of ks)if(bag[k].length)out.push(bag[k].shift());
   G.src=out;G.song=out.filter(q=>q.k==="song")}
  function remember(q){if(q.k==="pic"){q.raw.used=1;return}const a=ls.get("seen",[]),k=q.k+(q.raw.a||q.raw.f||q.raw.t+q.raw.ar);ls.set("seen",[...a.filter(x=>x!==k),k].slice(-120))}
- async function make(r){let hit=r.hit;if(["song","theme","film"].includes(r.k)&&!hit){try{hit=await clip(r)}catch{}if(!hit&&r.k!=="film")return null}
-  const q={k:r.k,raw:r,u:r.u,owner:r.owner,steps:DUR[r.k].length,clip:hit?.previewUrl,art:hit?.artworkUrl100?.replace("100x100","400x400"),url:hit?.trackViewUrl,x:r.x||[]};
+ async function make(r){let hits=r.hit?[r.hit]:["song","theme","film"].includes(r.k)?await clip(r):[];const hit=hits[0];if(!hit&&["song","theme","film"].includes(r.k))return null;
+  const q={k:r.k,raw:r,u:r.u,owner:r.owner,steps:DUR[r.k].length,clip:hit?.previewUrl,more:hits.slice(1).map(x=>x.previewUrl),art:hit?.artworkUrl100?.replace("100x100","400x400"),url:hit?.trackViewUrl,x:r.x||[]};
   if(r.k==="song"){q.ask="Wie heißt der Song?";q.sol=r.t+" – "+r.ar;q.ans=[r.t,r.t+" "+r.ar,r.ar+" "+r.t]}
   else if(r.k==="est"){q.ask=r.f;q.sol=(r.n>2100||!/Jahr/.test(r.f)?r.n.toLocaleString("de-DE"):r.n)+" "+r.u}
   else{q.ask={theme:"Zu welcher Serie gehört diese Musik?",film:"Welcher Film ist das?",who:"Wer bin ich?",pic:"Wer ist das?"}[r.k];q.sol=r.a;q.ans=[r.a,...q.x]}
-  if(r.k==="film")q.h=["Zitat: „"+r.z+"“",hit?"Soundtrack läuft …":"Kein Soundtrack gefunden",r.h];if(r.k==="who")q.h=r.h;
+  if(r.k==="film")q.h=["Zitat: „"+r.z+"“","Soundtrack läuft …",r.h];if(r.k==="who")q.h=r.h;
   if(r.k==="pic"){q.im=new Image();q.im.src=r.img;try{await q.im.decode()}catch{return null}}
   if(G.set.mode==="pick"&&!["est","pic"].includes(r.k)){const o=(r.k==="song"?(r.hit?G.song:S):POOL.filter(z=>z.k===r.k)).map(z=>z.k==="song"?z.t+" – "+z.ar:z.a).filter(z=>z!==q.sol);q.opts=shuf([q.sol,...shuf([...new Set(o)]).slice(0,3)])}
   return q}
  async function fetchNext(){while(G.src.length){const q=await make(G.src.shift());if(q)return q}return null}
  async function start(){au.play().catch(()=>{});for(const p of Object.values(G.P))p.score=0;G.phase="load";G.i=-1;G.fail=0;draw();all();await build();G.nx=fetchNext();next()}
- async function next(){G.phase="load";draw();all();const q=G.i+1<G.set.n?await G.nx:null;if(G.phase!=="load")return;if(!q){G.phase="end";au.pause();store();draw();all();return}
+ async function next(){if(G.dead)return;G.phase="load";draw();all();const q=G.i+1<G.set.n?await G.nx:null;if(G.phase!=="load")return;if(!q){G.phase="end";au.pause();store();draw();all();return}
   G.i++;G.q=q;G.step=0;G.right={};G.tried={};G.gain={};G.pos={};G.phase="q";G.max=G.left=DUR[q.k][0];G.paused=false;G.nx=fetchNext();remember(q);if(q.clip&&q.k!=="film")play();draw();all()}
- function play(){au.src=G.q.clip;au.currentTime=0;au.volume=1;au.play().catch(()=>{G.snd=1;draw()})}
+ au.onerror=()=>{const q=G.q;if(q&&G.phase==="q"&&q.more?.length){q.clip=q.more.shift();play()}};
+ function play(){au.src=G.q.clip;au.currentTime=0;au.volume=1;au.play().catch(e=>{if(e.name==="NotAllowedError"){G.snd=1;draw()}})}
  function nextStep(){if(G.phase!=="q")return;if(G.step+1>=G.q.steps)return reveal();G.step++;G.max=G.left=DUR[G.q.k][G.step];if(G.q.k==="film"&&G.step===1&&G.q.clip)play();draw();all()}
  function reveal(){if(G.phase!=="q")return;const q=G.q;let r=Object.entries(G.right);
   if(q.k==="est")r.sort((a,b)=>Math.abs(a[1].v-q.raw.n)-Math.abs(b[1].v-q.raw.n)||a[1].at-b[1].at);else r.sort((a,b)=>a[1].at-b[1].at);
@@ -2580,7 +2592,7 @@ function tv(){
  const status=()=>{const e=$("#st");if(!e)return;const r=Object.entries(G.right).sort((a,b)=>a[1].at-b[1].at);e.textContent=G.q.k==="est"?`${r.length} von ${elig().length} haben getippt`:r.length?"Richtig: "+r.map(([i],n)=>`${n+1}. ${G.P[i].name}`).join(", "):"Noch keine richtige Antwort"};
  const EQ=`<div class="eq" aria-hidden="true">${Array.from({length:28},(_,i)=>`<i style="animation-delay:-${i*137%900}ms"></i>`).join("")}</div>`;
  function pix(){const c=$("#cv"),im=G.q.im;if(!c)return;const w=im.naturalWidth,h=im.naturalHeight,n=G.phase==="reveal"?w:[9,18,36,90][G.step],x=c.getContext("2d");c.width=w;c.height=h;const t=document.createElement("canvas");t.width=Math.max(1,n);t.height=Math.max(1,Math.round(n*h/w));t.getContext("2d").drawImage(im,0,0,t.width,t.height);x.imageSmoothingEnabled=false;x.drawImage(n===w?im:t,0,0,w,h)}
- function draw(){const q=G.q,s=G.set;let h,ctl="";
+ function draw(){if(G.dead)return;const q=G.q,s=G.set;let h,ctl="";
   if(G.phase==="lobby"){
    app.innerHTML=`<div class="row" style="justify-content:space-between"><h1>Hörbar</h1><span class="m" id="nt">${esc(G.net)}</span></div>${location.protocol.startsWith("http")?"":'<p class="warn">Diese Datei liegt nur auf deinem Gerät. Damit Handys beitreten können, muss sie auf einer Website liegen.</p>'}
    <div class="tv"><section class="card col"><h2>Womit wollt ihr spielen?</h2><div>${Object.entries(CATS).map(([k,n])=>`<label class="o"><input type="checkbox" data-cat="${k}" ${s.cats.includes(k)?"checked":""}> ${n}${k==="pic"?` · <span id="pc">${G.pics.filter(p=>!p.used).length}</span> bereit`:""}</label>`).join("")}</div>
@@ -2614,16 +2626,16 @@ const add=l=>{for(const q of l)POOL.push({x:[],...q})};add(ls.get("extra",[]));
 /* ================= HANDY ================= */
 function phone(code){
  const id=ls.get("id")||Math.random().toString(36).slice(2)+Date.now().toString(36);ls.set("id",id);
- let name=ls.get("name",""),net,v=null,shown="",note="Verbinde …",joined=false,heard=0,began=0,ln=0;
+ let name=ls.get("name",""),net,v=null,shown="",note="Verbinde …",joined=false,heard=0,began=0,ln=0,lb=0;
  const say=()=>{const t=performance.now();note=t-heard<13000&&heard?"":!net?.up()?(t-began<9000?"Verbinde …":"Keine Verbindung zum Server. Prüfe das Internet am Handy."):t-Math.max(heard,began)<9000?"Suche den Raum …":"Der Fernseher antwortet nicht. Ist die TV-Ansicht offen und stimmt der Code "+code+"?";if(note&&net&&t-began>9000)note+=" ("+net.diag()+")";top()};
  const hi=()=>{if(joined)net.send("tv",{t:"join",id,name});say()};
- const go=()=>{if(net)return hi();began=performance.now();net=bus(code,id,d=>{heard=performance.now();if(d.t==="no"){const m=$("#msg");if(m)m.textContent="Leider falsch, versuch es nochmal!"}else if(d.t==="bye"){joined=false;v=null;shown="";draw()}else if(d.n>ln){ln=d.n;v=d;draw()}say()},hi);setInterval(hi,4000);document.addEventListener("visibilitychange",()=>document.hidden||hi())};
+ const go=()=>{if(net)return hi();began=performance.now();net=bus(code,id,d=>{heard=performance.now();if(d.t==="no"){const m=$("#msg");if(m)m.textContent="Leider falsch, versuch es nochmal!"}else if(d.t==="bye"){joined=false;v=null;shown="";draw()}else if(d.b>lb||d.b===lb&&d.n>ln){lb=d.b;ln=d.n;v=d;draw()}say()},hi);setInterval(hi,4000);document.addEventListener("visibilitychange",()=>document.hidden||hi())};
  const top=()=>{const e=$("#net");if(e){e.textContent=note;e.classList.toggle("x",!note)}};
  const wrap=h=>{app.innerHTML=`<div class="phone col"><p id="net" class="warn"></p>${h}</div>`;top()};
  function draw(){
   if(!joined)return wrap(`<h1>Raum ${esc(code)}</h1><form id="jf" class="card col"><label>Dein Name<input id="nm" maxlength="20" required value="${esc(name)}"></label><button>Mitspielen</button></form>`);
   if(!v)return wrap('<h1>Einen Moment …</h1>');
-  const key=JSON.stringify(v.phase==="q"&&!v.done&&!v.own?[v.phase,v.key]:{...v,n:0});if(key===shown)return;shown=key;
+  const key=JSON.stringify(v.phase==="q"&&!v.done&&!v.own?[v.phase,v.key]:v.phase==="lobby"?["lobby",v.pics]:{...v,n:0});if(key===shown)return;shown=key;
   const hd=`<div class="row" style="justify-content:space-between"><b>${esc(v.name)}</b><span class="m">${v.score} Punkte · Platz ${v.place}</span></div>`;
   if(v.phase==="lobby")wrap(hd+`<h1>Du bist drin!</h1><p class="m">Schau auf den Fernseher, gleich geht es los.</p><form id="pf" class="card col"><h2>Foto beisteuern</h2><p class="m s">Für „Wer ist das?“. Bei deinem eigenen Foto setzt du aus und bekommst die Durchschnittspunkte. Bisher von dir: ${v.pics}</p><input type="file" id="ph" accept="image/*" required aria-label="Foto"><label>Wer ist zu sehen?<input id="pa" maxlength="60" required autocomplete="off"></label><button>Heimlich hochladen</button><p id="msg" class="s" role="status"></p></form>`);
   else if(v.phase==="load")wrap(hd+"<h1>Gleich geht’s weiter …</h1>");
