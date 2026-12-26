@@ -2485,19 +2485,20 @@ const bare=s=>norm(s).replace(/^(der|die|das|the|a|an|ein|eine) /,"");
 function lev(a,b){let p=[...Array(b.length+1).keys()];for(let i=1;i<=a.length;i++){const r=[i];for(let j=1;j<=b.length;j++)r[j]=Math.min(p[j]+1,r[j-1]+1,p[j-1]+(a[i-1]!==b[j-1]));p=r}return p[b.length]}
 const right=(v,list)=>{const g=bare(v);return !!g&&list.some(x=>{const w=bare(x);return w&&(g===w||lev(g,w)<=Math.floor(w.length*.2))})};
 const shuf=a=>{a=[...a];for(let i=a.length-1;i>0;i--){const j=Math.random()*(i+1)|0;[a[i],a[j]]=[a[j],a[i]]}return a};
-const BROKERS=window.BROKERS||["wss://broker.emqx.io:8084/mqtt","wss://broker.hivemq.com:8884/mqtt","wss://mqtt.eclipseprojects.io:443/mqtt"];
+const BROKERS=window.BROKERS||["wss://broker.emqx.io:8084/mqtt","wss://broker.hivemq.com:8884/mqtt","wss://mqtt.eclipseprojects.io:443/mqtt","wss://public:public@public.cloud.shiftr.io:443/mqtt","wss://test.mosquitto.org:8081/mqtt"];
 const rnd=()=>Math.random().toString(36).slice(2,12);
 /* Vermittlung über öffentliche Server, Inhalte mit dem Raumcode verschlüsselt */
 function bus(code,me,on,state){
  const te=new TextEncoder(),td=new TextDecoder(),seen=new Set();let cl=[],key,base,dead=false,q=Promise.resolve();
  const ready=(async()=>{const raw=await crypto.subtle.importKey("raw",te.encode(code),"PBKDF2",false,["deriveBits"]),b=new Uint8Array(await crypto.subtle.deriveBits({name:"PBKDF2",hash:"SHA-256",salt:te.encode("hoerbar-ratequiz"),iterations:150000},raw,384));
   key=await crypto.subtle.importKey("raw",b.slice(0,32),"AES-GCM",false,["encrypt","decrypt"]);base="hoerbar/"+[...b.slice(32)].map(x=>x.toString(16).padStart(2,"0")).join("")+"/";if(dead)return;
-  cl=BROKERS.map(u=>{const c=mqtt.connect(u,{clientId:"hb_"+rnd(),clean:true,keepalive:30,reconnectPeriod:3000,connectTimeout:8000,queueQoSZero:false});
-   c.on("connect",()=>c.subscribe(base+me,{qos:1},()=>state(up())));c.on("close",()=>state(up()));c.on("error",()=>{});
-   c.on("message",async(_,m)=>{try{const u=new Uint8Array(m),o=JSON.parse(td.decode(await crypto.subtle.decrypt({name:"AES-GCM",iv:u.slice(0,12)},key,u.slice(12))));if(seen.has(o.m))return;seen.add(o.m);if(seen.size>3000)seen.delete(seen.values().next().value);on(o.d)}catch{}});return c})})();
+  cl=BROKERS.map(full=>{const m0=full.match(/^(wss?:\/\/)(?:(\w+):(\w+)@)?(.*)$/),u=m0[1]+m0[4],au=m0[2]?{username:m0[2],password:m0[3]}:{};const c=mqtt.connect(u,{...au,clientId:"hb_"+rnd(),clean:true,keepalive:30,reconnectPeriod:3000,connectTimeout:8000,queueQoSZero:false});
+   c.echo=-1e9;c.probe=()=>c.connected&&c.publish(base+me,"p",{qos:0});c.on("connect",()=>c.subscribe(base+me,{qos:1},()=>c.probe()));c.on("close",()=>{c.echo=-1e9;state(up())});c.on("error",()=>{});
+   c.on("message",async(_,m)=>{if(m.length===1){const f=!good(c);c.echo=performance.now();if(f)state(up());return}try{const u=new Uint8Array(m),o=JSON.parse(td.decode(await crypto.subtle.decrypt({name:"AES-GCM",iv:u.slice(0,12)},key,u.slice(12))));if(seen.has(o.m))return;seen.add(o.m);if(seen.size>3000)seen.delete(seen.values().next().value);on(o.d)}catch{}});return c})})();
  ready.catch(()=>state(0));
- const up=()=>cl.filter(c=>c.connected).length;
- return{up,send(to,d){q=q.then(async()=>{await ready;const iv=crypto.getRandomValues(new Uint8Array(12)),ct=new Uint8Array(await crypto.subtle.encrypt({name:"AES-GCM",iv},key,te.encode(JSON.stringify({m:rnd()+rnd(),d})))),p=new Uint8Array(12+ct.length);p.set(iv);p.set(ct,12);for(const c of cl)if(c.connected)c.publish(base+to,mqtt.Buffer?mqtt.Buffer.from(p):p,{qos:1})}).catch(()=>{});return up()>0},end(){dead=true;cl.forEach(c=>c.end(true))}}}
+ setInterval(()=>{if(!dead)cl.forEach(c=>c.probe())},5000);
+ const good=c=>c.connected&&performance.now()-c.echo<16000,up=()=>cl.filter(good).length;
+ return{up,diag:()=>"Server: "+BROKERS.map((_,i)=>i+1+(cl[i]&&good(cl[i])?" ok":" –")).join(", "),send(to,d){q=q.then(async()=>{await ready;const iv=crypto.getRandomValues(new Uint8Array(12)),ct=new Uint8Array(await crypto.subtle.encrypt({name:"AES-GCM",iv},key,te.encode(JSON.stringify({m:rnd()+rnd(),d})))),p=new Uint8Array(12+ct.length);p.set(iv);p.set(ct,12);for(const c of cl)if(c.connected)c.publish(base+to,mqtt.Buffer?mqtt.Buffer.from(p):p,{qos:1})}).catch(()=>{});return up()>0},end(){dead=true;cl.forEach(c=>c.end(true))}}}
 const CATS={song:"Songs",theme:"Serien (Titelmusik)",film:"Filme in Schritten",who:"Wer bin ich? (Hinweise)",est:"Schätzfragen",pic:"Wer ist das? (eure Fotos)"};
 const DUR={song:[30],theme:[30],film:[15,15,15],who:[14,14,14],est:[25],pic:[9,9,9,9]},PTS=[1000,800,600,400],FAC=[1,.8,.6,.4];
 
@@ -2526,13 +2527,15 @@ function tv(){
  const send=id=>{if(G.P[id])net.send(id,view(id))};
  const all=()=>Object.keys(G.P).forEach(send);
 
- const recv=d=>{if(!d||typeof d!=="object"||typeof d.id!=="string")return;const id=d.id.slice(0,40);
+ G.rx=0;
+ const recv=d=>{G.rx++;if(!d||typeof d!=="object"||typeof d.id!=="string")return;const id=d.id.slice(0,40);
   if(d.t==="join"){const o=G.P[id],was=o&&on(o);if(!o&&Object.keys(G.P).length>=40)return;G.P[id]={name:String(d.name||"Spieler").slice(0,20),score:o?.score||0,seen:performance.now()};if(!was){store();board()}send(id);return}
   if(!G.P[id])return;G.P[id].seen=performance.now();
   if(d.t==="a")answer(id,d);
   else if(d.t==="pic"&&typeof d.img==="string"&&d.img.startsWith("data:image/jpeg;base64,")&&d.img.length<1e6&&d.a&&G.pics.length<80){G.pics.push({k:"pic",owner:id,a:String(d.a).slice(0,60),x:[],img:d.img});send(id);const e=$("#pc");if(e)e.textContent=G.pics.filter(p=>!p.used).length}};
- const net=bus(G.code,"tv",recv,n=>{G.net=n?"Online":"Keine Verbindung zum Server, neuer Versuch …";const e=$("#nt");if(e)e.textContent=G.net});
- setInterval(()=>{const k=Object.values(G.P).map(on).join();if(k!==G.onk){G.onk=k;board()}},2000);
+ const net=bus(G.code,"tv",recv,n=>{G.net=n?"Online":"Keine Verbindung zum Server, neuer Versuch …";tell()});
+ const tell=()=>{const e=$("#nt"),g=$("#dg");if(e)e.textContent=G.net;if(g)g.textContent=net.diag()+" · Signale von Handys: "+G.rx};
+ setInterval(()=>{const k=Object.values(G.P).map(on).join();if(k!==G.onk){G.onk=k;board()}if(!net.up()&&G.net==="Online")G.net="Keine Verbindung zum Server, neuer Versuch …";tell()},2000);
 
  function answer(id,d){const q=G.q;if(G.phase!=="q"||G.paused||d.k!==G.i+":"+G.step||id===q.owner||G.right[id])return;const multi=q.steps>1||q.opts||q.k==="est";
   if(multi&&G.tried[id]===G.step)return;
@@ -2585,7 +2588,7 @@ function tv(){
    <label>Anzahl Fragen<input id="n" type="number" min="1" max="60" value="${s.n}"></label>
    <label>Songs nur von (freiwillig)<input id="art" value="${esc(s.artist)}" placeholder="z. B. ein Künstler oder eine Band"></label>
    <button id="go">Spiel starten</button><details><summary class="m">Weitere Fragen laden</summary><p class="m s">Fragen-Datei (.json) auswählen. Die Lösungen werden hier nicht angezeigt.</p><input type="file" id="imp" accept=".json,application/json"><p id="impm" class="s"></p></details></section>
-   <aside class="card col"><h2>Mitspielen</h2><div id="qr"></div><div class="code">${G.code}</div><p class="m s">QR-Code scannen. Du selbst spielst mit deinem Handy genauso mit.</p><ol id="bd">${boardH()}</ol><button class="g" id="new">Alle Spieler entfernen</button></aside></div>`;
+   <aside class="card col"><h2>Mitspielen</h2><div id="qr"></div><div class="code">${G.code}</div><p class="m s">QR-Code scannen. Du selbst spielst mit deinem Handy genauso mit.</p><ol id="bd">${boardH()}</ol><button class="g" id="new">Alle Spieler entfernen</button><p class="m s" id="dg"></p></aside></div>`;
    const c=qrcode(0,"M");c.addData(link);c.make();$("#qr").innerHTML=c.createSvgTag({scalable:true,margin:1});return}
   if(G.phase==="load")h='<h1>Gleich geht’s weiter …</h1>';
   if(G.phase==="end"){const w=rank()[0];h=EQ+`<p class="m">Endstand</p><h1>${w&&w[1].score?esc(w[1].name)+" gewinnt!":"Keine Punkte vergeben"}</h1>${G.i<0?'<p class="warn">Es konnte keine Frage geladen werden. Prüfe die Kategorien und das Internet.</p>':""}`;ctl='<button id="lob">Zurück zur Auswahl</button>'}
@@ -2604,7 +2607,7 @@ function tv(){
   if(i==="stp"){G.phase="end";au.pause();store();draw();all()}
   if(i==="snd"){G.snd=0;au.play().catch(()=>{});draw()}
   if(i==="lob"){G.phase="lobby";G.q=null;draw();all()}};
- window.__G=G;draw();navigator.wakeLock?.request("screen").catch(()=>{});
+ window.__G=G;draw();tell();navigator.wakeLock?.request("screen").catch(()=>{});
 }
 const add=l=>{for(const q of l)POOL.push({x:[],...q})};add(ls.get("extra",[]));
 
@@ -2612,7 +2615,7 @@ const add=l=>{for(const q of l)POOL.push({x:[],...q})};add(ls.get("extra",[]));
 function phone(code){
  const id=ls.get("id")||Math.random().toString(36).slice(2)+Date.now().toString(36);ls.set("id",id);
  let name=ls.get("name",""),net,v=null,shown="",note="Verbinde …",joined=false,heard=0,began=0,ln=0;
- const say=()=>{const t=performance.now();note=t-heard<13000&&heard?"":!net?.up()?(t-began<9000?"Verbinde …":"Keine Verbindung zum Server. Prüfe das Internet am Handy."):t-Math.max(heard,began)<9000?"Suche den Raum …":"Der Fernseher antwortet nicht. Ist die TV-Ansicht offen und stimmt der Code "+code+"?";top()};
+ const say=()=>{const t=performance.now();note=t-heard<13000&&heard?"":!net?.up()?(t-began<9000?"Verbinde …":"Keine Verbindung zum Server. Prüfe das Internet am Handy."):t-Math.max(heard,began)<9000?"Suche den Raum …":"Der Fernseher antwortet nicht. Ist die TV-Ansicht offen und stimmt der Code "+code+"?";if(note&&net&&t-began>9000)note+=" ("+net.diag()+")";top()};
  const hi=()=>{if(joined)net.send("tv",{t:"join",id,name});say()};
  const go=()=>{if(net)return hi();began=performance.now();net=bus(code,id,d=>{heard=performance.now();if(d.t==="no"){const m=$("#msg");if(m)m.textContent="Leider falsch, versuch es nochmal!"}else if(d.t==="bye"){joined=false;v=null;shown="";draw()}else if(d.n>ln){ln=d.n;v=d;draw()}say()},hi);setInterval(hi,4000);document.addEventListener("visibilitychange",()=>document.hidden||hi())};
  const top=()=>{const e=$("#net");if(e){e.textContent=note;e.classList.toggle("x",!note)}};
